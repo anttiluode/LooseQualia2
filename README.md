@@ -33,6 +33,25 @@ asking where it tends to end up from different starts.
 The eye runs on the CPU. The first time you open it, it downloads SigLIP (`google/siglip-base-patch16-224`,
 under 1 GB) and reads the 8,000 words, so the first look takes a while.
 
+## The trip file, and leaving it alone
+
+Every run writes `runs/<time>/trip.json`, rewritten after each leg. **Save trip** on the page makes a copy of it as it
+is at that moment. Attach one to a chat with an AI and it can be read through afterwards.
+
+Each leg in it holds: the goal and every knob, where it started and ended (nearest words), what the eye saw and where
+that sent it, how far the eye moved it and how far the decision did, the explorer's thought, raw reply and action,
+what the model says the spot is, any LISTEN, and the picture files. A `summary` at the top counts it all up.
+
+To let it wander with no page:
+
+```
+python3.13 loose.py --headless --minutes 60 --goal "think about plants"
+```
+
+The eye is on in headless unless you say `--eye off` or `--eye shuffled`. Also `--pull`, `--boredom`, `--mind`,
+`--in-betweens`, `--restless`, `--legs N`. Without `--minutes` or `--legs` it goes until Ctrl+C. Pictures are saved
+next to the trip, several hundred an hour. On Windows it asks the machine not to sleep while it runs.
+
 ## Run it
 
 Python 3.10 or newer, an NVIDIA card (written for 12 GB).
@@ -129,6 +148,8 @@ shown. "Save film" uses those files, so look through them before sharing a film.
 runs the tests the same way.
 
 ## Files
+
+`trip.py` writes the trip file.
 
 `loose.py` the program, `eye.py` the eye, `painter.py` spot to picture, `static/` the pages, `tiny.py` the test models.
 `space.py`, `ring.py`, `explorer.py`, `brain.py`, `qwen.py` and `data/words.json` come unchanged from

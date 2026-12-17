@@ -2,6 +2,7 @@
 looks at the painting and moves it.
 
     python3.13 loose.py              then open http://127.0.0.1:8020
+    python3.13 loose.py --headless --minutes 60     no page: it wanders alone and writes trip.json
     python3.13 loose.py --tiny       random tiny models, to check the plumbing without downloads
 
 One Qwen (the 4B text encoder of FLUX.2 klein) is the landscape, the explorer's mind and the reader for the
@@ -13,6 +14,7 @@ import io
 import json
 import os
 import re
+import sys
 import threading
 import time
 import webbrowser
@@ -29,6 +31,7 @@ import qwen
 from explorer import Expedition, GOALS
 from img_knob import contrast_1d, write_animation
 from space import Space, unit
+from trip import Trip, stamp
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCES = ('spot', 'word', 'thought')
@@ -81,11 +84,19 @@ class Loose:
         self.last_spot, self.walked = None, []
         self.been, self.heard_at = [], None     # for getting unstuck
         self.rng = np.random.default_rng(seed)
+        self.eye_note, self.pictures = None, []             # this leg's part of the trip
+        self.trip = Trip(self.folder, dict(size=size, seed=seed, per_leg=per_leg, words=len(space.words),
+                                           goal=self.exp.goal, start=self.exp.markers['home'][0]))
+        self.trip.log = [dict(e) for e in self.exp.events]
         self._watch()
 
     # ------------------------------------------------------------------ listening in on the explorer
     def _watch(self):
-        observe, reply = self.exp.observe, self.lm.reply
+        observe, reply, event = self.exp.observe, self.lm.reply, self.exp.event
+
+        def logged(text, who='world'):
+            event(text, who)
+            self.trip.log.append(dict(t=round(time.time(), 2), who=who, text=text))
 
         def seen(first=False):
             observe(first)
@@ -124,7 +135,7 @@ class Loose:
                 exp.recent[-1] = 'You listened here, but only broken words came out.'
                 exp.event(f'(the words broke at listen strength {strength:g}; around 1 is safer)', 'world')
 
-        self.exp.observe, self.lm.reply, self.exp.listen = seen, thinking, listen_once
+        self.exp.observe, self.lm.reply, self.exp.listen, self.exp.event = seen, thinking, listen_once, logged
         self.walked.append(dict(p=self.exp.body.p.copy(), word=self.exp.near[0][0]))
 
     # ------------------------------------------------------------------ getting unstuck
@@ -171,6 +182,7 @@ class Loose:
             exp.body.p = new * (sp.m / max(float(np.linalg.norm(new)), 1e-9))     # keep a word's length
             exp.body.trail = (exp.body.trail + [sp.to3d(exp.body.p).tolist()])[-600:]
             exp.stats['steps'] += 1
+        self.eye_note = dict(mode=k['eye'], saw=saw, toward=toward)
         self.saw = f'the eye saw: {", ".join(saw[:3])}' + (f' · shuffled, pushed to: {toward[0]}' if shuffled else '')
         exp.event(self.saw, 'world')
         exp.recent.append(f'You looked at your own picture and drifted toward "{toward[0]}".')
@@ -236,19 +248,83 @@ class Loose:
         buf = io.BytesIO()
         img.save(buf, format='JPEG', quality=90)
         data = 'data:image/jpeg;base64,' + base64.b64encode(buf.getvalue()).decode('ascii')
+        self.pictures.append(dict(file=f'frame_{self.count:05d}.png', caption=caption))
         with self.lock:
             self.frames = (self.frames + [dict(i=self.count, img=data, caption=caption, seconds=seconds)])[-60:]
             self.count += 1
 
     def leg(self):
+        exp, began = self.exp, time.time()
         self.lens.swap.use(self.lens.encoder)
         self.walked = self.walked[-1:] if self.count == 0 else []
+        self.eye_note, self.pictures = None, []
+        knobs, goal = dict(self.knob), exp.goal
+        heard, unread, held = exp.stats['listens'], exp.stats['unparsed'], self.skipped
+        here, p0 = exp.near[0][0], exp.body.p.copy()
         self.drift()                    # before deciding, so the explorer finds itself already moved
-        if self.knob['restless'] and not self.exp.queue and self.circling():
+        p1 = exp.body.p.copy()
+        if self.knob['restless'] and not exp.queue and self.circling():
             self.carry_away()
+            who = 'restless'
         else:
-            self.exp.think()
+            who = exp.think()
+        p2 = exp.body.p.copy()
+        action = exp.last_actions[-1] if exp.last_actions else ''
         self.paint(self.walked)
+        self.record(began, goal, knobs, here, who, action, (p0, p1, p2), heard, unread, held)
+
+    def record(self, began, goal, knobs, here, who, action, spots, heard, unread, held):
+        """Add this leg to the trip and rewrite trip.json."""
+        exp, m = self.exp, self.exp.sp.m
+        p0, p1, p2 = spots
+        path = [w['word'] for w in self.walked]
+        reads = {name: [str(w) for w, _ in (r['cal'] or r['raw'])[:3]] for name, r in exp.read.items()}
+        leg = dict(n=len(self.trip.legs) + 1, time=stamp(), seconds=round(time.time() - began, 1), goal=goal,
+                   knobs=knobs, started_near=here, eye=self.eye_note,
+                   moved_by_eye=round(float(np.linalg.norm(p1 - p0)) / m, 3), decided_by=who,
+                   thought=exp.thought if who == 'explorer' else '', reply=exp.reply_text if who == 'explorer' else '',
+                   action=action, understood=exp.stats['unparsed'] == unread,
+                   moved_by_decision=round(float(np.linalg.norm(p2 - p1)) / m, 3),
+                   walked_past=[w for i, w in enumerate(path) if i == 0 or w != path[i - 1]],
+                   near=[[w, round(float(c), 3)] for w, c, _ in exp.near], model_reads_spot=reads,
+                   listened=({key: exp.listens[-1][key] for key in ('where', 'strength', 'here', 'plain', 'random')}
+                             if exp.stats['listens'] > heard else None),
+                   pictures=self.pictures, pictures_held_back=self.skipped - held)
+        self.trip.legs.append(leg)
+        self.trip.write()
+        return leg
+
+    def save_trip(self):
+        """A copy of the trip as it is now, under its own name."""
+        path = self.trip.write(time.strftime('trip_%H%M%S.json'))
+        self.exp.event(f'trip saved: {path}', 'you')
+        return dict(ok=True, path=path)
+
+    def wander(self, minutes=0, legs=0):
+        """Headless: walk and paint with nobody watching, until the time, the leg count or Ctrl+C."""
+        until = time.time() + 60 * minutes if minutes else float('inf')
+        done = failed = 0
+        try:
+            while time.time() < until and (not legs or done < legs) and failed < 5:
+                try:
+                    self.leg()
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    self.exp.event(f'(error: {e!r})', 'world')
+                    failed += 1
+                    time.sleep(2.0)
+                    continue
+                done, failed = done + 1, 0
+                t = self.trip.legs[-1]
+                saw = f'  eye: {", ".join(t["eye"]["saw"][:2])}' if t['eye'] else ''
+                print(f'{t["time"][11:]}  leg {t["n"]}: {t["started_near"]} -> {t["near"][0][0]}{saw}'
+                      f'  {t["decided_by"]}: {t["action"]}', flush=True)
+            if failed >= 5:
+                print('Five legs in a row failed, so it stopped.')
+        except KeyboardInterrupt:
+            print('Stopped.')
+        return self.trip.write()
 
     def run(self, stop):
         while not stop.is_set():
@@ -372,9 +448,18 @@ def handler(app):
                 self.json(app.set_guard(body))
             elif path == '/film':
                 self.json(app.film())
+            elif path == '/trip':
+                self.json(app.save_trip())
             else:
                 self.send(b'', 'text/plain', 404)
     return H
+
+
+def keep_awake():
+    """A Windows machine left alone goes to sleep. Ask it not to while this program runs."""
+    if os.name == 'nt':
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
 
 
 def main(argv=None):
@@ -389,6 +474,16 @@ def main(argv=None):
     ap.add_argument('--port', type=int, default=8020)
     ap.add_argument('--no-browser', action='store_true')
     ap.add_argument('--tiny', action='store_true', help='random tiny models, plumbing only')
+    h = ap.add_argument_group('headless: no page, it wanders alone and writes trip.json')
+    h.add_argument('--headless', action='store_true')
+    h.add_argument('--minutes', type=float, default=0, help='stop after this long (0: until Ctrl+C)')
+    h.add_argument('--legs', type=int, default=0, help='stop after this many decisions (0: no limit)')
+    h.add_argument('--eye', choices=('off', 'on', 'shuffled'), help='default: on when headless, else off')
+    h.add_argument('--pull', type=float, default=0.5)
+    h.add_argument('--boredom', type=float, default=0.5)
+    h.add_argument('--mind', type=float, default=1.0, help='the knob on its own reading')
+    h.add_argument('--in-betweens', type=int, default=1, help='pictures per step')
+    h.add_argument('--restless', action='store_true', help='when it circles one area, send it somewhere far')
     a = ap.parse_args(argv)
     picture_filter, eye_loader = None, eye.load_siglip
     if a.tiny:
@@ -406,8 +501,21 @@ def main(argv=None):
         lens = KleinLens()
     app = Loose(lens, picture_filter, size=a.size, seed=a.seed, per_leg=a.per_leg, limit=a.limit, goal=a.goal,
                 start=a.start, eye_loader=eye_loader)
+    app.set_knob(dict(eye=a.eye or ('on' if a.headless else 'off'), pull=a.pull, boredom=a.boredom, mind=a.mind,
+                      per_step=a.in_betweens, restless=a.restless))
     if not a.tiny:          # if this is gibberish, the explorer's mind is not working
         print('The mind, asked to say hello:', app.lm.reply('Say hello in one short sentence.', 30, 0), flush=True)
+    if a.headless:
+        sys.stdout.reconfigure(errors='replace')        # a redirected Windows console cannot print every word
+        keep_awake()
+        k = app.knob
+        print(f'Wandering on its own. eye {k["eye"]}, pull {k["pull"]:g}, boredom {k["boredom"]:g}, '
+              f'restless {"on" if k["restless"] else "off"}. Ctrl+C stops it.', flush=True)
+        print(f'The trip is rewritten after every leg: {os.path.join(app.folder, "trip.json")}', flush=True)
+        path = app.wander(a.minutes, a.legs)
+        print(json.dumps(app.trip.summary(app.trip.legs) if app.trip.legs else {}, ensure_ascii=False))
+        print(f'Trip saved: {path}')
+        return
     stop = threading.Event()
     threading.Thread(target=app.run, args=(stop,), daemon=True).start()
     srv = ThreadingHTTPServer(('127.0.0.1', a.port), handler(app))

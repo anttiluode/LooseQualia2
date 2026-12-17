@@ -132,6 +132,28 @@ class LooseQualia(unittest.TestCase):
         self.assertEqual(app.knob['eye'], 'off')
         self.assertTrue(any('could not open' in e['text'] for e in app.exp.events))
 
+    def test_the_trip_is_written_down_and_it_can_wander_alone(self):
+        app = self.app
+        app.eye_loader, app.eye = tiny.eye, None
+        app.set_knob(dict(eye='on', source='spot', restless=False, pull=0.5, boredom=0.5))
+        app.to_see = Image.new('RGB', (64, 64), (30, 90, 200))
+        before = len(app.trip.legs)
+        app.exp.queue.append(dict(op='go', a=app.exp.sp.words[21]))
+        path = app.wander(legs=2)
+        with open(path, encoding='utf-8') as f:
+            trip = json.load(f)
+        self.assertEqual(len(trip['legs']), before + 2)
+        first = trip['legs'][before]
+        self.assertEqual(first['decided_by'], 'user')
+        self.assertTrue(first["eye"]["saw"] and first["moved_by_eye"] > 0 and first["moved_by_decision"] > 0)
+        self.assertTrue(first['pictures'] and first['near'] and first['walked_past'])
+        self.assertTrue(any(e['text'].startswith('the eye saw') for e in trip['log']))
+        self.assertEqual(trip['summary']['legs'], before + 2)
+        copy = app.save_trip()['path']
+        with open(copy, encoding='utf-8') as f:
+            self.assertEqual(len(json.load(f)['legs']), before + 2)
+        app.set_knob(dict(eye='off'))
+
     def test_stop_drops_what_the_audience_has_not_seen(self):
         app = self.app
         guard = app.set_guard(dict(freeze=True, black=True))['guard']

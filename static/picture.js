@@ -37,7 +37,8 @@ document.getElementById('c_paint').insertAdjacentHTML('beforeend', `
        <label>pull <input type="range" id="k_pull" min="0" max="1" step="0.05" value="0.5"> <b id="v_pull">0.50</b></label>
        <label>boredom <input type="range" id="k_boredom" min="0" max="2" step="0.05" value="0.5"> <b id="v_boredom">0.50</b></label></div>
   <div><button class="b" id="freeze">Freeze</button><button class="b" id="black">Black</button>
-       <button class="b" id="size">Size</button><button class="b" id="film">Save film</button></div>
+       <button class="b" id="size">Size</button><button class="b" id="film">Save film</button>
+       <button class="b" id="trip">Save trip</button></div>
  </div>
 </div>`);
 document.getElementById('controls').insertAdjacentHTML('beforeend', `
@@ -105,6 +106,7 @@ $('size').onclick = () => { size = (size + 1) % sizes.length;
   $('painting').classList.toggle('full', sizes[size] === 'full');
   $('app').classList.toggle('big', sizes[size] === 'big'); };
 addEventListener('keydown', e => { if (e.key === 'Escape') set({freeze: true, black: true}); });
+$('trip').onclick = async () => { const r = await post('/trip', {}); $('ptext').textContent = `trip saved: ${r.path}`; };
 $('film').onclick = async () => { $('ptext').textContent = 'writing the film…';
   const r = await post('/film', {}); $('ptext').textContent = r.ok ? `saved ${r.files.join(', ')} in ${r.folder}` : r.error; };
 // ---- the voice: the browser's own speech. Thoughts wait the same delay as pictures; while one is being read,
